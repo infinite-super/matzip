@@ -112,7 +112,7 @@
     return new Promise((res, rej) => {
       if (window.kakao && window.kakao.maps && window.kakao.maps.Map) return res();
       const s = document.createElement('script');
-      s.src = 'https://dapi.kakao.com/v2/maps/sdk.js?autoload=false&libraries=clusterer&appkey=' + encodeURIComponent(CFG.KAKAO_JS_KEY);
+      s.src = 'https://dapi.kakao.com/v2/maps/sdk.js?autoload=false&libraries=clusterer,services&appkey=' + encodeURIComponent(CFG.KAKAO_JS_KEY);
       s.onload = () => { try { kakao.maps.load(res); } catch (e) { rej(e); } };
       s.onerror = () => rej(new Error('카카오 지도를 불러오지 못했습니다'));
       document.head.appendChild(s);
@@ -615,16 +615,59 @@
     $('kpAdd').onclick = () => pickDoc(d);
   }
   // 지도를 누르면 그 근처 식당·카페 (확대된 지도에서만, 내 맛집 핀을 누른 경우는 제외)
-  let tapBusy = false;
+  // 빠르게: ① 누른 자리에 즉시 표시 ② 휴대폰에서 카카오에 바로 조회(구글 서버 경유 안 함) ③ 같은 자리는 다시 조회 안 함
+  //         ④ 조회 중 다른 곳을 누르면 마지막 것만 표시. 바로 조회가 안 되면 기존처럼 서버로 조회
+  let tapSeq = 0, tapMark = null, zoomHint = 0;
+  const nbCache = new Map();
+  function tapPulse(ll) {
+    if (!tapMark) {
+      const el = document.createElement('div'); el.className = 'tapPulse';
+      tapMark = new kakao.maps.CustomOverlay({ content: el, xAnchor: 0.5, yAnchor: 0.5, zIndex: 3, clickable: false });
+    }
+    const el = tapMark.getContent ? tapMark.getContent() : null;
+    if (el && el.classList) { el.classList.remove('go'); void el.offsetWidth; el.classList.add('go'); }
+    tapMark.setPosition(ll); tapMark.setMap(map);
+  }
+  function tapPulseOff() { if (tapMark) tapMark.setMap(null); }
+  function nearbyDirect(x, y) {
+    const sv = kakao.maps.services;
+    if (!sv || !sv.Places) return Promise.reject(new Error('no services'));
+    const ps = new sv.Places();
+    const one = g => new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('timeout')), 4000);
+      ps.categorySearch(g, (data, status) => {
+        clearTimeout(t);
+        if (status === sv.Status.OK) res(data);
+        else if (status === sv.Status.ZERO_RESULT) res([]);
+        else rej(new Error('kakao ' + status));
+      }, { location: new kakao.maps.LatLng(y, x), radius: 60, sort: sv.SortBy.DISTANCE, size: 8 });
+    });
+    return Promise.all([one('FD6'), one('CE7')]).then(([a, b]) => a.concat(b)
+      .map(d => ({ id: String(d.id), name: d.place_name, addr: d.road_address_name || d.address_name, jibun: d.address_name,
+        cat: d.category_name || '', group: d.category_group_code || '', x: Number(d.x), y: Number(d.y), dist: Number(d.distance || 0) }))
+      .sort((p, q) => p.dist - q.dist).slice(0, 8));
+  }
+  function nearbyDocs(x, y) {
+    const key = x.toFixed(4) + ',' + y.toFixed(4);   // 약 10m 칸 단위로 결과 기억
+    if (nbCache.has(key)) return Promise.resolve(nbCache.get(key));
+    return nearbyDirect(x, y).catch(() => api('nearby', { x, y }).then(r => r.docs || []))
+      .then(docs => { if (nbCache.size > 200) nbCache.clear(); nbCache.set(key, docs); return docs; });
+  }
   async function onMapTap(e) {
-    const ll = e && e.latLng; if (!ll || tapBusy) return;
-    tapBusy = true;
+    const ll = e && e.latLng; if (!ll) return;
+    if (!$('sheet').hidden || !$('addPanel').hidden) return;
+    if (map.getLevel() > 4) {   // 넓게 보일 때는 위치가 부정확 → 처음 한 번만 안내
+      if (!zoomHint) { zoomHint = 1; toast('지도를 더 확대한 뒤 누르면 그 근처 식당·카페를 보여 드립니다', 2500); }
+      return;
+    }
+    const seq = ++tapSeq;
+    tapPulse(ll);
     try {
-      await new Promise(r => setTimeout(r, 250));   // 핀을 누른 경우 핀 정보창이 먼저 열리므로 잠시 기다렸다 확인
-      if (!$('sheet').hidden || !$('addPanel').hidden || map.getLevel() > 4) return;
-      const r = await api('nearby', { x: ll.getLng(), y: ll.getLat() });
-      if (!$('sheet').hidden) return;   // 그사이 다른 창을 열었으면 띄우지 않음
-      const docs = r.docs || [];
+      const [docs] = await Promise.all([nearbyDocs(ll.getLng(), ll.getLat()),
+        new Promise(r => setTimeout(r, 200))]);   // 핀을 누른 경우 핀 정보창이 먼저 열리므로 잠깐 확인
+      if (seq !== tapSeq) return;   // 그사이 다른 곳을 누름 → 마지막 것만
+      tapPulseOff();
+      if (!$('sheet').hidden || !$('addPanel').hidden) return;
       if (!docs.length) { toast('이 근처에는 식당·카페 정보가 없습니다'); return; }
       if (docs.length === 1) return openKakaoPlace(docs[0]);
       openSheet(`<div class="sh-name">📍 이 근처 식당·카페</div><div class="sub">고르면 카카오 정보를 보여 줍니다</div>
@@ -632,8 +675,7 @@
           return `<div class="res place" data-n="${i}"><div class="grow"><div class="nm">${esc(d.name)}${mine ? '<span class="badge b-g">내 맛집</span>' : ''}</div>
           <div class="sub">${esc(String(d.cat || '').split(' > ').pop())} · ${d.dist}m</div></div><button class="btn small">보기</button></div>`; }).join('')}</div>`);
       $('nbList').onclick = ev => { const row = ev.target.closest('[data-n]'); if (row) openKakaoPlace(docs[+row.dataset.n]); };
-    } catch (er) { toast(er.message, 3000); }
-    finally { tapBusy = false; }
+    } catch (er) { if (seq === tapSeq) { tapPulseOff(); toast(er.message, 3000); } }
   }
 
   const VISIT_LEVEL = 4;   // 장소 이동 시 지도 축척: 화면에 약 1km 범위, 식당 핀이 하나씩 보임

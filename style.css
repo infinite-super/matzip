@@ -151,3 +151,12 @@ body.has-ib #toast { bottom: calc(var(--nav-h) + 92px + env(safe-area-inset-bott
 #legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; border: 1px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.1); }
 .btn.danger { background: var(--bg); color: #e03131; border-color: #ffc9c9; }
 .btn.danger.armed { background: #e03131; color: #fff; border-color: #e03131; }
+
+/* 지도 누른 자리 표시 (조회 중) */
+.tapPulse { width: 44px; height: 44px; border-radius: 50%; pointer-events: none; position: relative; }
+.tapPulse::before, .tapPulse::after { content: ''; position: absolute; inset: 0; border-radius: 50%; }
+.tapPulse::before { inset: 16px; background: #1c7ed6; box-shadow: 0 0 0 2px #fff; }
+.tapPulse::after { border: 3px solid #1c7ed6; opacity: 0; }
+.tapPulse.go::after { animation: tapRing 0.9s ease-out infinite; }
+@keyframes tapRing { 0% { transform: scale(0.35); opacity: 0.9; } 100% { transform: scale(1.1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .tapPulse.go::after { animation: none; opacity: 0.6; } }
