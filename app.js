@@ -158,6 +158,7 @@
         styles: [{ width: '26px', height: '26px', background: 'radial-gradient(circle at 35% 32%, #74c0fc, #1c7ed6 55%, #0b4f8a)', border: '1.5px solid #fff', boxShadow: '0 1px 3px rgba(0,0,0,.35)', borderRadius: '50%', color: '#fff', textAlign: 'center', lineHeight: '23px', fontWeight: '700', fontSize: '10px', boxSizing: 'border-box' }] });
     }
     let idleT;
+    kakao.maps.event.addListener(map, 'click', e => onMapTap(e));   // 지도 누르기 → 근처 식당·카페 정보
     kakao.maps.event.addListener(map, 'idle', () => {
       const ce = map.getCenter();
       store.set('mz_map_' + S.role, { c: [ce.getLat(), ce.getLng()], l: map.getLevel() });
@@ -581,16 +582,60 @@
       const res = await api('kakaoSearch', { q });
       const el = $('srPlaces'); if (!el) return;
       const docs = res.docs.slice(0, 8);
-      el.innerHTML = docs.length ? docs.map((d, i) => `<div class="res place" data-i="${i}"><div class="grow"><div class="nm">${esc(d.name)}</div>
-          <div class="sub">${esc(d.addr)}${d.cat ? ' · ' + esc(String(d.cat).split(' > ').pop()) : ''}</div></div><button class="btn small primary">이동</button></div>`).join('')
+      el.innerHTML = docs.length ? docs.map((d, i) => { const mine = findMine(d);
+          return `<div class="res place" data-i="${i}"><div class="grow"><div class="nm">${esc(d.name)}${mine ? '<span class="badge b-g">내 맛집</span>' : ''}</div>
+          <div class="sub">${esc(d.addr)}${d.cat ? ' · ' + esc(String(d.cat).split(' > ').pop()) : ''}</div></div><button class="btn small primary">이동</button></div>`; }).join('')
         : '<div class="sub">카카오에서 찾은 장소가 없습니다. 지역명을 함께 입력해 보세요 (예: 경주 황리단길).</div>';
       el.onclick = e => {
         const row = e.target.closest('[data-i]'); if (!row) return;
         const d = docs[+row.dataset.i];
-        hideSheetThen(() => setVisit({ name: d.name, la: d.y, lo: d.x }));
+        // 이동 + 식당·카페면 장소 정보(카카오 상세·길찾기·추가)를 바로 띄움. 빨간 핀을 눌러도 다시 열 수 있음
+        hideSheetThen(() => { const food = isFood(d); setVisit({ name: d.name, la: d.y, lo: d.x, doc: d }, food); if (food) setTimeout(() => openKakaoPlace(d), 120); });
       };
     } catch (e) { const el = $('srPlaces'); if (el) el.textContent = e.message; }
   }
+  // ---------- 카카오 장소 정보 (내 목록에 없는 곳도) ----------
+  const isFood = d => d.group === 'FD6' || d.group === 'CE7' || /^음식점|카페/.test(String(d.cat || ''));
+  const findMine = d => (d && d.id ? S.places.find(p => p.k === String(d.id)) : null);
+  function openKakaoPlace(d) {
+    const mine = findMine(d);
+    if (mine) return openPlace(mine);   // 이미 내 맛집이면 내 정보창
+    const owner = S.role === 'owner';
+    const q = { n: d.name, la: d.y, lo: d.x, a: d.addr };
+    const dd = S.pos ? fmtDist(dist(S.pos, [d.y, d.x])) : '';
+    openSheet(`<div class="sh-name">${esc(d.name)}</div>
+      <div class="sub" style="margin-top:6px">${esc(String(d.cat || '').replace(/^음식점 > /, ''))}${dd ? ' · ' + dd : ''}</div>
+      <div class="sub">${esc(d.addr)}</div>
+      <div class="note" style="color:var(--sub)">${owner ? '내 맛집 목록에 없는 곳입니다.' : '공개된 맛집 목록에 없는 곳입니다.'} 메뉴·사진·영업시간은 카카오맵 상세에서 보세요.</div>
+      <div class="acts">
+        <a class="btn primary" href="https://place.map.kakao.com/${encodeURIComponent(d.id)}" target="_blank" rel="noopener">ℹ️ 카카오맵 상세 (메뉴·사진)</a>
+        <a class="btn" id="kpTmap" href="${tmapUrl(q)}">🚗 티맵 길찾기</a>
+        <button class="btn" id="kpAdd">${owner ? '＋ 내 맛집에 추가' : '＋ 건의하기'}</button>
+      </div>`);
+    $('kpAdd').onclick = () => pickDoc(d);
+  }
+  // 지도를 누르면 그 근처 식당·카페 (확대된 지도에서만, 내 맛집 핀을 누른 경우는 제외)
+  let tapBusy = false;
+  async function onMapTap(e) {
+    const ll = e && e.latLng; if (!ll || tapBusy) return;
+    tapBusy = true;
+    try {
+      await new Promise(r => setTimeout(r, 250));   // 핀을 누른 경우 핀 정보창이 먼저 열리므로 잠시 기다렸다 확인
+      if (!$('sheet').hidden || !$('addPanel').hidden || map.getLevel() > 4) return;
+      const r = await api('nearby', { x: ll.getLng(), y: ll.getLat() });
+      if (!$('sheet').hidden) return;   // 그사이 다른 창을 열었으면 띄우지 않음
+      const docs = r.docs || [];
+      if (!docs.length) { toast('이 근처에는 식당·카페 정보가 없습니다'); return; }
+      if (docs.length === 1) return openKakaoPlace(docs[0]);
+      openSheet(`<div class="sh-name">📍 이 근처 식당·카페</div><div class="sub">고르면 카카오 정보를 보여 줍니다</div>
+        <div id="nbList">${docs.map((d, i) => { const mine = findMine(d);
+          return `<div class="res place" data-n="${i}"><div class="grow"><div class="nm">${esc(d.name)}${mine ? '<span class="badge b-g">내 맛집</span>' : ''}</div>
+          <div class="sub">${esc(String(d.cat || '').split(' > ').pop())} · ${d.dist}m</div></div><button class="btn small">보기</button></div>`; }).join('')}</div>`);
+      $('nbList').onclick = ev => { const row = ev.target.closest('[data-n]'); if (row) openKakaoPlace(docs[+row.dataset.n]); };
+    } catch (er) { toast(er.message, 3000); }
+    finally { tapBusy = false; }
+  }
+
   const VISIT_LEVEL = 4;   // 장소 이동 시 지도 축척: 화면에 약 1km 범위, 식당 핀이 하나씩 보임
   function hideSheetThen(fn) { closeSheet(); setTimeout(fn, 50); }
 
@@ -604,12 +649,12 @@
     map.setCenter(new kakao.maps.LatLng(p.la, p.lo));
     openPlace(p);
   }
-  function setVisit(v) {
+  function setVisit(v, quiet) {
     S.visit = v; closeFilter();
     S.f.q = ''; $('q').value = '';
     drawVisit(); buildChips();
     applyFilters();
-    toast(`${v.name} 주변 · 가까운 순`);
+    if (!quiet) toast(`${v.name} 주변 · 가까운 순`);   // 장소 정보창을 바로 띄울 때는 알림 생략 (버튼을 가리지 않게)
   }
   function clearVisit(silent) {
     S.visit = null; drawVisit(); buildChips();
@@ -622,6 +667,7 @@
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="40"><path d="M15 1C7.3 1 1 7.1 1 14.7 1 25 15 39 15 39s14-14 14-24.3C29 7.1 22.7 1 15 1z" fill="#e03131" stroke="#fff" stroke-width="2"/><circle cx="15" cy="15" r="5" fill="#fff"/></svg>';
     visitMarker = new kakao.maps.Marker({ position: c, zIndex: 20, title: v.name, image: svgImg(svg, 30, 40, 15, 39) });
     visitMarker.setMap(map);
+    if (v.doc) kakao.maps.event.addListener(visitMarker, 'click', () => openKakaoPlace(v.doc));
     map.setLevel(VISIT_LEVEL);
     map.setCenter(c);
   }
@@ -760,6 +806,8 @@
         <select id="edC">${S.categories.map(c => `<option${c === p.c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
       <button class="btn primary" id="edSave" style="width:100%">저장</button>
       ${p.f ? `<div class="sub" style="margin-top:8px">카카오 폴더: ${esc(p.f)}</div>` : ''}
+      <div class="fld" id="edWhyBox" hidden style="margin-top:14px"><label>삭제 이유 (선택 · 나중에 다시 추가할 때 보여 드림)</label>
+        <input type="text" id="edWhy" maxlength="100" placeholder="예: 재방문했는데 맛이 변함"></div>
       <button class="btn small danger" id="edDel" style="width:100%;margin-top:14px">🗑 이 식당 삭제</button></div>`;
   }
 
@@ -775,19 +823,19 @@
         toast(`'${v}'(으)로 바꿨습니다`); applyFilters();
       } catch (e) { toast(e.message, 3500); }
     });
-    // 삭제: 두 번 눌러야 삭제 (실수 방지). 지운 식당은 구글 시트 '삭제된식당'에 보관
-    let armed = 0;
+    // 삭제: 두 번 눌러야 삭제 (실수 방지). 첫 번째에 삭제 이유 칸이 열림. 지운 식당은 구글 시트 '삭제된식당'에 계속 보관
+    let armed = false;
     $('edDel').onclick = async () => {
       const b = $('edDel');
-      if (!armed) { armed = setTimeout(() => { armed = 0; b.textContent = '🗑 이 식당 삭제'; b.classList.remove('armed'); }, 4000); b.textContent = '정말 삭제할까요? 한 번 더 누르면 삭제됩니다'; b.classList.add('armed'); return; }
-      clearTimeout(armed); b.disabled = true; b.textContent = '삭제 중…';
+      if (!armed) { armed = true; $('edWhyBox').hidden = false; b.textContent = '한 번 더 누르면 삭제됩니다'; b.classList.add('armed'); return; }
+      b.disabled = true; b.textContent = '삭제 중…';
       try {
-        await api('delete', { id: cur.id });
+        await api('delete', { id: cur.id, why: $('edWhy').value.trim() });
         if (cur._mk) { clusterer.removeMarker(cur._mk); cur._mk = null; }
         S.places = S.places.filter(x => x !== cur); delete S.byId[cur.id];
         saveCache(); closeSheet(); applyFilters();
         toast(`'${cur.n}'을(를) 삭제했습니다 (구글 시트 '삭제된식당'에 보관)`, 3500);
-      } catch (e) { toast(e.message, 3500); b.disabled = false; b.textContent = '🗑 이 식당 삭제'; armed = 0; }
+      } catch (e) { toast(e.message, 3500); b.disabled = false; b.textContent = '한 번 더 누르면 삭제됩니다'; }
     };
     const v1el = $('edV1'), v2el = $('edV2');
     $('edSave').onclick = async () => {
@@ -926,24 +974,47 @@
         <div class="fld"><label>메모</label><textarea id="npMemo" maxlength="200"></textarea></div>
         <label class="toggle"><input type="checkbox" id="npPub"> 친구에게 공개</label>`
       : `<div class="fld"><label>추천 이유 (한줄평으로 함께 등록됩니다)</label><textarea id="sgR" maxlength="100" placeholder="예: 들기름막국수가 일품"></textarea></div>`}
+      <div id="npHist"></div>
       <button class="btn primary" id="npSave" style="width:100%;margin-top:10px">${owner ? '추가' : '건의 보내기'}</button>`);
     let pf = '찜한 곳';
     if (owner) bindPrefSeg('npPf', v => { pf = v; });
-    $('npSave').onclick = async () => {
+    const save = async force => {
       $('npSave').disabled = true;
       try {
         if (owner) {
           const v1 = $('npV1').value.trim(), v2 = $('npV2').value.trim();
           if ((v1 || v2) && (pf === '찜한 곳' || pf === '우선방문')) pf = '검증완료';
-          const r = await api('addPlace', { doc: d, extra: { pf, v1, v2, memo: $('npMemo').value.trim(), pub: $('npPub').checked } });
+          const r = await api('addPlace', { doc: d, force: !!force, extra: { pf, v1, v2, memo: $('npMemo').value.trim(), pub: $('npPub').checked } });
           if (r.dup) { toast('이미 등록된 식당입니다'); return openPlace(S.byId[r.id]); }
+          if (r.deletedBefore) {   // 예전에 삭제한 식당 → 이력을 보여 주고 다시 묻기
+            $('npSave').hidden = true;
+            askReAdd($('npHist'), r.deletedBefore, '그래도 추가', '추가 안 함', () => save(true), () => { closeSheet(); toast('추가하지 않았습니다'); });
+            return;
+          }
           addLocal(r.place); closeAdd(); toast('추가했습니다'); openPlace(S.byId[r.place.id]);
         } else {
           const r = await api('suggest', { doc: d, reason: $('sgR').value.trim() });
           toast(r.msg, 3000); closeAdd(); closeSheet();
         }
-      } catch (e) { toast(e.message, 3500); $('npSave').disabled = false; }
+      } catch (e) { toast(e.message, 3500); $('npSave').disabled = false; $('npSave').hidden = false; }
     };
+    $('npSave').onclick = () => save(false);
+  }
+
+  // 삭제 이력 알림 + 다시 묻기 (본인 화면 전용)
+  function histHtml(h) {
+    return `<div class="warn hist"><b>⚠ 예전에 삭제한 식당입니다</b>${h.map(x => `<div class="sub" style="margin-top:6px">
+      🗑 <b>${esc(x.dt || '날짜 없음')}</b> 삭제${x.added ? ` (등록 ${esc(x.added)})` : ''}${x.re ? ` · ${esc(x.re)}에 다시 추가한 적 있음` : ''}<br>
+      ${x.why ? `삭제 이유: <b>${esc(x.why)}</b><br>` : ''}
+      ${x.pf ? `당시 상태: ${esc(x.pf)}` : ''}${x.v1 || x.v2 ? ` · 검증메뉴: ${esc([x.v1, x.v2].filter(Boolean).join(', '))}` : ''}
+      ${x.pc ? `<br>한줄평: ${esc(x.pc)}` : ''}${x.memo ? `<br>메모: ${esc(x.memo)}` : ''}</div>`).join('')}
+      <div class="sub" style="margin-top:6px">그래도 다시 추가할까요?</div></div>`;
+  }
+  function askReAdd(box, hist, yes, no, onYes, onNo) {
+    box.innerHTML = histHtml(hist) + `<div class="two" style="margin-top:8px"><button class="btn small primary" data-y>${yes}</button><button class="btn small" data-n>${no}</button></div>`;
+    box.querySelector('[data-y]').onclick = e => { e.target.disabled = true; onYes(); };
+    box.querySelector('[data-n]').onclick = onNo;
+    box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   function addLocal(np) {
@@ -963,16 +1034,27 @@
         <div class="sub">${esc(x.who)} · ${esc(x.dt)}</div>
         <div class="sub">${esc(x.cat)}</div><div class="sub">${esc(x.addr)}</div>
         ${x.reason ? `<div class="note">💬 ${esc(x.reason)}</div>` : ''}
-        <div class="two"><button class="btn small primary" data-ok="${x.row}">승인</button><button class="btn small" data-no="${x.row}">반려</button></div></div>`).join('')
+        <div class="two"><button class="btn small primary" data-ok="${x.row}">승인</button><button class="btn small" data-no="${x.row}">반려</button></div>
+        <div class="ibHist"></div></div>`).join('')
         : '대기 중인 건의가 없습니다.';
-      $('ibList').onclick = async e => {
+      const decide = async (row, ok, force, b) => {
+        try {
+          const r2 = await api('decide', { row, decision: ok ? '승인' : '반려', force: !!force });
+          if (r2.deletedBefore) {   // 예전에 삭제한 식당 → 이력을 보여 주고 다시 묻기
+            const item = b.closest('.res');
+            item.querySelector('.two').hidden = true;
+            askReAdd(item.querySelector('.ibHist'), r2.deletedBefore, '그래도 승인', '반려',
+              () => decide(row, true, true, b), () => decide(row, false, false, b));
+            return;
+          }
+          if (r2.place) addLocal(r2.place);
+          toast(ok ? '승인했습니다' : '반려했습니다'); openInbox();
+        } catch (er) { toast(er.message, 3500); b.disabled = false; }
+      };
+      $('ibList').onclick = e => {
         const b = e.target.closest('[data-ok],[data-no]'); if (!b) return;
         b.disabled = true;
-        try {
-          const r2 = await api('decide', { row: +(b.dataset.ok || b.dataset.no), decision: b.dataset.ok ? '승인' : '반려' });
-          if (r2.place) addLocal(r2.place);
-          toast(b.dataset.ok ? '승인했습니다' : '반려했습니다'); openInbox();
-        } catch (er) { toast(er.message, 3500); b.disabled = false; }
+        decide(+(b.dataset.ok || b.dataset.no), !!b.dataset.ok, false, b);
       };
     } catch (e) { $('ibList').textContent = e.message; }
   }
