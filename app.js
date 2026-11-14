@@ -23,6 +23,7 @@
     visit: null
   };
   let map = null, clusterer = null, meMarker = null, markerImgs = {}, visitMarker = null;
+  let toastT;   // 안내문 타이머 (카톡 안내 화면처럼 일찍 끝나는 경로에서도 쓰이므로 맨 위에 둠)
 
   // ---------- 키 확인 ----------
   const urlKey = new URLSearchParams(location.search).get('k');
@@ -32,13 +33,15 @@
     try { history.replaceState(null, '', location.pathname); } catch (e) { /* 무시 */ }
   }
   else S.key = store.get('mz_key', '');
+  if (!S.key && (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true)) return pasteGate();
   if (!S.key) return gate('초대받은 링크로 접속해 주세요', '이 지도는 초대받은 분만 볼 수 있습니다.');
   if (!CFG.API_URL || /여기에/.test(CFG.API_URL)) return gate('설정 필요', 'config.js에 Apps Script 웹앱 주소를 입력하세요.');
 
   // ---------- 기기 구별 (링크 공유 방지) ----------
   // 개인정보는 읽지 않음: 이 휴대폰(브라우저)에 저장한 임의의 표시값 + 일반 명칭(휴대폰·안드로이드·크롬 등)만 서버에 보냄
   const UA = navigator.userAgent;
-  const IS_IOS = /iPhone|iPad|iPod/i.test(UA);
+  const IS_IPAD = /Macintosh/i.test(UA) && navigator.maxTouchPoints > 1;   // 아이패드는 '맥'으로 소개함 (실제 맥은 터치 화면이 없음)
+  const IS_IOS = /iPhone|iPad|iPod/i.test(UA) || IS_IPAD;
   const IS_ANDROID = /Android/i.test(UA);
   const IN_APP = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp/i.test(UA) || (IS_ANDROID && /; wv\)/.test(UA));
   const IS_STANDALONE = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -51,25 +54,60 @@
     return d;
   }
   function deviceLabel() {
-    const kind = /iPad|Tablet/i.test(UA) || (IS_ANDROID && !/Mobile/i.test(UA)) ? '태블릿' : /Mobi|iPhone|Android/i.test(UA) ? '휴대폰' : 'PC';
+    const kind = /iPad|Tablet/i.test(UA) || IS_IPAD || (IS_ANDROID && !/Mobile/i.test(UA)) ? '태블릿' : /Mobi|iPhone|Android/i.test(UA) ? '휴대폰' : 'PC';
     const os = IS_ANDROID ? '안드로이드' : IS_IOS ? 'iOS' : /Windows/i.test(UA) ? '윈도우' : /Mac OS/i.test(UA) ? '맥' : /Linux/i.test(UA) ? '리눅스' : '기타';
-    const br = /SamsungBrowser/i.test(UA) ? '삼성인터넷' : /Edg\//.test(UA) ? '엣지' : /Whale/i.test(UA) ? '웨일' : /Firefox/i.test(UA) ? '파이어폭스'
+    const br = /SamsungBrowser/i.test(UA) ? '삼성인터넷' : /Edg\/|EdgiOS/.test(UA) ? '엣지' : /Whale/i.test(UA) ? '웨일' : /Firefox|FxiOS/i.test(UA) ? '파이어폭스'
       : /Chrome|CriOS/i.test(UA) ? '크롬' : /Safari/i.test(UA) ? '사파리' : '브라우저';
     return `${kind}·${os}·${br}${IS_STANDALONE() ? '(앱)' : ''}`;
   }
   // 카톡 등 앱 안의 브라우저: 사용하지 않고 크롬으로 안내 (설치와 등록은 크롬에서)
   if (IN_APP) {
     const g = $('gate'); g.hidden = false;
-    g.innerHTML = `<h2>크롬에서 열어 주세요</h2><div>호야맛집은 크롬에서 열고, 그 화면에서 앱으로 설치해 사용합니다.</div>
+    g.innerHTML = IS_IOS
+      ? `<h2>브라우저에서 열어 주세요</h2><div>호야맛집은 사파리(또는 크롬)에서 열고, 그 화면에서 홈 화면에 추가해 사용합니다.</div>
+      <button type="button" class="btn primary" id="gateChrome" style="margin-top:18px;width:240px">🧭 사파리로 열기</button>
+      <button type="button" class="btn" id="gateCri" style="margin-top:8px;width:240px">🌐 크롬으로 열기</button>
+      <button type="button" class="btn" id="gateCopy" style="margin-top:8px;width:240px">📋 주소 복사 (다른 브라우저용)</button>
+      <div class="sub" style="margin-top:10px">평소 쓰는 브라우저를 고르세요. 안 열리면 주소를 복사해 그 브라우저 주소창에 붙여넣어 주세요</div>`
+      : `<h2>크롬에서 열어 주세요</h2><div>호야맛집은 크롬에서 열고, 그 화면에서 앱으로 설치해 사용합니다.</div>
       <button type="button" class="btn primary" id="gateChrome" style="margin-top:18px;width:240px">🌐 크롬으로 열기</button>
       <div class="sub" style="margin-top:10px">안 열리면 오른쪽 위 ⋮ → <b>다른 브라우저로 열기</b></div>`;
     $('gateChrome').onclick = () => openInChrome(`${location.origin}${location.pathname}?k=${encodeURIComponent(S.key)}`);
+    const myUrl = `${location.origin}${location.pathname}?k=${encodeURIComponent(S.key)}`;
+    const copyUrl = () => (navigator.clipboard ? navigator.clipboard.writeText(myUrl) : Promise.reject()).then(
+      () => toast('주소를 복사했습니다. 사용할 브라우저의 주소창에 붙여넣어 주세요', 6000),
+      () => toast('복사하지 못했습니다. 화면의 ⋯ 또는 공유 버튼으로 다른 브라우저에서 열어 주세요', 6000));
+    if ($('gateCopy')) $('gateCopy').onclick = copyUrl;
+    // 아이폰 크롬 앱 열기 (크롬이 정한 주소 형식). 크롬이 없거나 막히면 주소 복사 안내
+    if ($('gateCri')) $('gateCri').onclick = () => {
+      location.href = myUrl.replace(/^https:/, 'googlechromes:').replace(/^http:/, 'googlechrome:');
+      setTimeout(() => { if (!document.hidden) copyUrl(); }, 1500);
+    };
     return;
   }
 
   function gate(title, msg) {
     const g = $('gate'); g.hidden = false;
     g.innerHTML = `<h2>${esc(title)}</h2><div>${esc(msg)}</div>`;
+  }
+  // 설치된 앱인데 접속 키가 없을 때 (아이폰 홈 화면 앱 첫 실행 등): 받은 링크를 한 번 붙여넣으면 이후 계속 사용
+  // 링크에서 접속 키만 꺼내 이 앱에 저장하고, 다른 내용은 저장하지 않음
+  function pasteGate() {
+    const g = $('gate'); g.hidden = false;
+    g.innerHTML = `<h2>처음 한 번만 링크를 넣어 주세요</h2>
+      <div>카톡에서 받은 호야맛집 링크를 <b>길게 눌러 복사</b>한 뒤<br>아래 칸에 붙여넣어 주세요.</div>
+      <input type="url" id="gateLink" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://… 링크 붙여넣기"
+        style="margin-top:16px;width:min(320px,90vw);height:46px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--soft);font-size:16px">
+      <button type="button" class="btn primary" id="gateGo" style="margin-top:10px;width:min(320px,90vw)">확인</button>
+      <div class="sub" id="gateMsg" style="margin-top:10px"></div>`;
+    const go = () => {
+      const m = String($('gateLink').value || '').match(/[?&#]k=([A-Za-z0-9]{8,64})/);
+      if (!m) { $('gateMsg').textContent = '호야맛집 링크가 아닙니다. 카톡에서 받은 링크 전체를 붙여넣어 주세요.'; return; }
+      store.set('mz_key', m[1]);
+      location.replace(location.pathname);
+    };
+    $('gateGo').onclick = go;
+    $('gateLink').onkeydown = e => { if (e.key === 'Enter') go(); };
   }
 
   // ---------- 서버 요청 ----------
@@ -90,7 +128,7 @@
         try { delete window[cb]; } catch (e) { window[cb] = undefined; }
         s.remove();
         if (err) reject(err);
-        else if (!j || !j.ok) reject(new Error((j && j.error) || '서버 오류'));
+        else if (!j || !j.ok) { const m = (j && j.error) || '서버 오류'; reject(new Error(IS_IOS && !/CriOS/i.test(UA) ? m.replace(/크롬/g, '사파리') : m)); }
         else resolve(j);
       }
       window[cb] = j => finish(null, j);
@@ -100,7 +138,6 @@
     });
   }
 
-  let toastT;
   function toast(msg, ms) {
     const t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, ms || 2200);
@@ -1107,21 +1144,29 @@
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; showInstallBar(); });
   window.addEventListener('appinstalled', () => { installEvt = null; hideInstallBar(); toast('호야맛집 앱을 설치했습니다. 홈 화면의 아이콘으로 열어 주세요', 4000); });
 
+  // 아이폰 브라우저별 홈 화면 추가 순서 (사파리·크롬 외에는 메뉴 위치가 달라 일반 안내)
+  function iosBrowser() {
+    if (/CriOS/i.test(UA)) return { name: '크롬', short: '공유 버튼', steps: ['주소창 오른쪽의 <b>공유 버튼</b>(□↑)을 누릅니다 (안 보이면 <b>⋯</b> 메뉴 → 공유)', '목록을 내려 <b>홈 화면에 추가</b>를 누릅니다', '오른쪽 위 <b>추가</b>를 누릅니다'] };
+    if (/EdgiOS|FxiOS|Whale/i.test(UA)) return { name: '이 브라우저', short: '메뉴의 공유', steps: ['메뉴(<b>⋯</b> 또는 <b>☰</b>)에서 <b>공유</b>를 누릅니다', '<b>홈 화면에 추가</b>를 누릅니다 (없으면 사파리나 크롬에서 진행해 주세요)', '오른쪽 위 <b>추가</b>를 누릅니다'] };
+    return { name: '사파리', short: '공유 버튼', steps: ['아래쪽 <b>공유 버튼</b>(□↑)을 누릅니다 (안 보이면 <b>⋯</b>를 누른 뒤 공유)', '목록을 내려 <b>홈 화면에 추가</b>를 누릅니다', '오른쪽 위 <b>추가</b>를 누릅니다'] };
+  }
   function installHidden() { const t = store.get('mz_install_hide', 0); return t && Date.now() - t < 7 * 864e5; }   // ✕를 누르면 7일간 숨김
   function hideInstallBar() { const b = $('installBar'); if (b) b.hidden = true; document.body.classList.remove('has-ib'); }
   function showInstallBar() {
     const b = $('installBar'); if (!b || IS_STANDALONE() || installHidden()) return;
     let label = '', sub = '', act = null;
     if (IN_APP) {
-      label = '🌐 크롬으로 열기'; sub = '앱으로 설치하려면 크롬에서 열어 주세요';
+      label = IS_IOS ? '🧭 사파리로 열기' : '🌐 크롬으로 열기'; sub = IS_IOS ? '홈 화면에 추가하려면 사파리에서 열어 주세요' : '앱으로 설치하려면 크롬에서 열어 주세요';
       act = openInChrome;
     } else if (installEvt) {
       label = '📲 호야맛집 앱 설치'; sub = '홈 화면에 아이콘이 생기고 앱처럼 열립니다';
       act = async () => { const ev = installEvt; installEvt = null; hideInstallBar(); ev.prompt(); try { await ev.userChoice; } catch (e) { /* 무시 */ } };
     } else if (IS_IOS) {
-      label = '📲 홈 화면에 추가하는 방법'; sub = '사파리에서 공유 버튼 → 홈 화면에 추가';
-      act = () => openSheet(`<div class="sh-name">📲 아이폰에 설치하기</div>
-        <div class="note" style="line-height:1.8;font-size:15px">① <b>사파리</b>로 이 화면을 엽니다<br>② 아래쪽 <b>공유 버튼</b>(□↑)을 누릅니다<br>③ <b>홈 화면에 추가</b>를 누릅니다<br>④ 오른쪽 위 <b>추가</b>를 누릅니다</div>`);
+      const ios = iosBrowser();
+      label = '📲 홈 화면에 추가하는 방법'; sub = `${ios.name}에서 ${ios.short} → 홈 화면에 추가`;
+      act = () => openSheet(`<div class="sh-name">📲 아이폰에 설치하기 (${ios.name})</div>
+        <div class="note" style="line-height:1.8;font-size:15px">${ios.steps.map((t, i) => '①②③④⑤⑥'[i] + ' ' + t).join('<br>')}<br>${'①②③④⑤⑥'[ios.steps.length]} 홈 화면의 <b>호야맛집 아이콘</b>을 엽니다. 처음 한 번은 카톡에서 받은 링크를 <b>복사해 붙여넣기</b>합니다</div>
+        <div class="warn" style="margin-top:10px">설치한 뒤에는 <b>홈 화면 아이콘으로만</b> 사용해 주세요. 브라우저로 계속 열면 7일 동안 안 쓸 때 저장 내용이 지워져 다시 등록해야 할 수 있습니다.</div>`);
     } else return;
     b.innerHTML = `<button type="button" class="ib-go"><b>${label}</b><span>${sub}</span></button><button type="button" class="ib-x" aria-label="닫기">✕</button>`;
     b.querySelector('.ib-go').onclick = act;
@@ -1131,7 +1176,15 @@
   function openInChrome(url) {
     url = url || `${location.origin}${location.pathname}?k=${encodeURIComponent(S.key)}`;
     const u = new URL(url);
-    if (IS_IOS) { location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url); return; }
+    if (IS_IOS) {
+      const copyTip = () => (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(
+        () => toast('주소를 복사했습니다. 사파리를 열어 주소창에 붙여넣어 주세요', 6000),
+        () => toast('화면의 ⋯ 또는 공유 버튼 → Safari로 열기를 눌러 주세요', 6000));
+      if (!/KAKAOTALK/i.test(UA)) return copyTip();   // 카톡 외 앱: 사파리로 바로 넘기는 방법이 없음
+      location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url);
+      setTimeout(() => { if (!document.hidden) copyTip(); }, 1500);   // 넘어가지 않으면 안내
+      return;
+    }
     location.href = `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=com.android.chrome;end`;
     // 크롬으로 넘어가지 않으면 (카톡 버전에 따라 막힐 수 있음) 주소를 복사하고 안내
     setTimeout(() => {
